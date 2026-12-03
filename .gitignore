@@ -1,0 +1,13 @@
+# Runtime queues and logs (NEVER commit task prompts or outbox receipts)
+agy-bridge/inbox/
+agy-bridge/running/
+agy-bridge/outbox/
+agy-bridge/archive/
+agy-bridge/logs/
+
+# Python & macOS artifacts
+__pycache__/
+*.py[cod]
+.DS_Store
+.env
+*.log

@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "command(rm -rf *)",
+      "command(rm -fr *)",
+      "command(git push --force*)",
+      "command(git push -f *)",
+      "command(git reset --hard*)"
+    ]
+  }
+}
