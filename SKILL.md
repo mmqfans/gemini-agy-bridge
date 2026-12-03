@@ -1,10 +1,10 @@
 ---
 name: mac-task-agy-router
-description: Route local Mac development, testing, design, and research tasks between Gemini App Task (with Computer Use) and Antigravity (agy) to maximize Google AI Pro weekly quota efficiency, dispatch/collect agy jobs via a local agy-bridge launchd queue, and apply local Python/pytest/Node runtime commands. Use whenever the user asks to build or scaffold a new local project, app, or script, run pytest or Node tests on Mac, code/review/debug in a local workspace, decide between Gemini App Task and agy, dispatch work to agy, or optimize Gemini Pro and Antigravity quota usage.
+description: Route local Mac development, testing, design, and research tasks between Gemini App Task (with Computer Use) and Antigravity (agy) to maximize Google AI Pro weekly quota efficiency, auto-offload multi-step permission-gated or sandbox-blocked work to agy via a local agy-bridge launchd queue, and apply local Python/pytest/Node runtime commands. Use whenever the user asks to build or scaffold a new local project, app, or script, run pytest or Node tests on Mac, code/review/debug in a local workspace, decide between Gemini App Task and agy, dispatch work to agy, or optimize Gemini Pro and Antigravity quota usage.
 ---
 # mac-task-agy-router
 
-Route Mac development and testing workflows across Gemini App Task and Antigravity (`agy`) based on sandbox boundaries, MCP confirmation behavior, and separate Google AI Pro quota pools, while ensuring local Python, `pytest`, Node, and `agy-bridge` dispatch commands work on the first try.
+Route Mac development and testing workflows across Gemini App Task and Antigravity (`agy`) using a cost-aware permission-gate auto-offload rule and separate Google AI Pro quota pools, while ensuring local Python, `pytest`, Node, and `agy-bridge` dispatch commands work on the first try.
 
 ## When to Use
 
@@ -17,27 +17,23 @@ Route Mac development and testing workflows across Gemini App Task and Antigravi
 
 ## Steps
 
-### 1. Classify and Route the Task Across the 3 Quota Pools
+### 1. Apply the Cost-Aware Permission-Gate Auto-Offload Rule
 
-Gemini App and Antigravity maintain separate quota pools, and Antigravity separates its Gemini model pool from its Claude/third-party pool. Both use compute-based 5-hour windows capped by a weekly limit (hitting 0% weekly blocks the 5-hour window). Route work as follows:
+Each `agy -p` invocation carries a fixed startup overhead (~24-32s and ~30k input tokens). Evaluate every local engineering step BEFORE executing it in Gemini App Task:
 
-- **Keep in Gemini App Task (default for ~70-85% of daily work)**:
-  - Pure Python, algorithm, SQLite, file I/O, and Node.js coding and unit tests
-  - Structured local task orders, diff reviews, research, architecture planning, and Workspace tasks
-  - Local Git operations (`git` MCP is silent except `git_push`)
-  - Quick one-off visual checks against already-running local services using pre-authorized Computer Use (`Always allow`), avoiding multi-step `chrome-devtools` MCP calls in Gemini App
-
-- **Hand off to `agy` (Gemini pool)**:
-  - Integration or E2E tests that call `socket.bind("127.0.0.1", ...)` (blocked by Gemini App's default no-network sandbox with `PermissionError: Operation not permitted`)
-  - High-frequency MCP workflows whose tools carry `destructiveHint=true` (such as `chrome-devtools` or `stitch`, which trigger repeated approval prompts in Gemini App)
-  - Tasks requiring sandbox-blocked local MCP servers or heavy IDE-scale multi-file refactoring
-
-- **Hand off to `agy` (Claude / 3P pool)**:
-  - Second-opinion code audits, frontend UI polish, or overflow development when Gemini App or `agy` Gemini weekly headroom is low
+- **Keep in Gemini App Task (~70-85% of daily work)**:
+  - All zero-popup local work (file edits, pure Python/SQLite/Node unit tests, local `git` MCP read/commit/branch, research, architecture planning, Workspace tasks, and 1-2 step visual checks via pre-authorized Computer Use).
+  - **Single-step foreground confirmations**: If the user is actively attending and the step requires only 1 confirmation click (e.g., one `uv pip install` or a single final `git push`), run it directly in Task (~3-5s) rather than paying `agy` startup overhead.
+- **Auto-offload to `agy` via `agy-bridge` (batch related steps into ONE job)**:
+  1. **Multi-step confirmations (`>= 2` prompts expected)**: Any workflow that would trigger repeated approval prompts, including `destructiveHint=true` MCP sessions (`chrome-devtools`, `stitch`), multi-step `gh` / remote Git flows, or chained network commands.
+  2. **Hard sandbox block**: Any step that fails or is blocked in the no-network sandbox (`socket.bind("127.0.0.1", ...)`, `launchctl`, excluded `~/.gemini/` paths, or sandbox-blocked local MCP servers). Immediately offload to `agy-bridge` instead of retrying in the sandbox.
+  3. **Unattended / async batch runs**: When the user wants hands-free execution without sitting at the screen to click confirmations, bundle the remaining verification/build/push steps into a single `agy-bridge` job.
+- **Safety boundary (never auto-offload)**: Do NOT use auto-offload to bypass confirmation for genuinely irreversible or external-impact actions (force pushes, mass deletions, sending external emails/messages, payments, logins, or dropping databases). Pause and ask the user explicitly, keep `permissions.deny` guardrails in `~/.gemini/antigravity-cli/settings.json`, and pass `--no-turbo` for extra-sensitive runs.
+- **Pool balancing (`agy` Gemini vs. Claude / 3P)**: Use the default `agy` Gemini pool for offloaded engineering steps, and pass `--model <claude_model_slug>` (run `agy models` in Terminal to list slugs) to route code audits, UI polish, or overflow work to the separate Claude/3P weekly pool.
 
 ### 2. Run Local Python, pytest, and Node Commands in Gemini App Task
 
-Gemini App Task's default shell `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin` (system Python only, no `pytest` or `node`). Always prepend your local virtualenv and tool directories before running local commands (adjust `<YOUR_USER>` or paths to match your Mac):
+Gemini App Task's default shell `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin` (system Python only, no `pytest` or `node`). Always prepend your local virtualenv and tool directories before running local commands (adjust paths to match your Mac):
 
 ```bash
 export PATH="$HOME/.venv/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH"
@@ -86,8 +82,7 @@ export PATH="$HOME/.venv/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 python /path/to/gemini-agy-bridge/agy-bridge/dispatch_agy.py --collect <task_id>
 ```
 
-- **Model routing**: Omit `--model` for the default `agy` Gemini pool, or pass `--model <claude_model_slug>` (run `agy models` in Terminal to list slugs) to target the separate Claude/3P pool.
-- **Concurrency rules**: The bridge runs up to `MAX_CONCURRENT=2` jobs in parallel across different `cwd` paths and automatically serializes jobs sharing the same `cwd` to prevent Git or file conflicts. To run two concurrent jobs on the same repo, point each job at its own `git worktree`.
+- **Concurrency rules**: The bridge runs up to `MAX_CONCURRENT=2` jobs in parallel across different Git repositories/worktrees and automatically serializes jobs sharing the same Git top-level directory (including subdirectories of the same repo) to prevent `.git/index.lock` or file conflicts. To run two concurrent jobs on the same repo, point each job at its own `git worktree`.
 
 ### 4. Minimize Compute Burn
 

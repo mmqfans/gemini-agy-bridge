@@ -3,7 +3,7 @@
 
 Directory state machine (same filesystem, atomic os.replace):
   inbox/   -> New task JSON files dropped by Gemini App Task
-  running/ -> Claimed active tasks (enforces MAX_CONCURRENT + per-cwd mutex)
+  running/ -> Claimed active tasks (enforces MAX_CONCURRENT + Git repo/worktree mutex)
   outbox/  -> Final result JSON files (atomic .tmp -> .json)
   archive/ -> Completed/failed original task specs
   logs/    -> Daemon logs
@@ -99,10 +99,27 @@ def _norm_cwd(raw_cwd: str) -> str:
     return os.path.realpath(os.path.expanduser(raw_cwd))
 
 
+def _lock_key(cwd: str) -> str:
+    """Resolve Git repo/worktree root as mutex key so root and subdirectories serialize cleanly."""
+    try:
+        p = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if p.returncode == 0 and p.stdout.strip():
+            return os.path.realpath(p.stdout.strip())
+    except Exception:
+        pass
+    return cwd
+
+
 @dataclass
 class ActiveJob:
     task_id: str
     cwd: str
+    lock_key: str
     running_path: Path
     spec: dict[str, Any]
     proc: subprocess.Popen[str]
@@ -163,7 +180,7 @@ def _build_agy_cmd(spec: dict[str, Any], timeout_sec: int) -> list[str]:
     return cmd
 
 
-def _start_job(inbox_path: Path, active_cwds: set[str]) -> ActiveJob | None:
+def _start_job(inbox_path: Path, active_locks: set[str]) -> ActiveJob | None:
     task_id = inbox_path.stem
     try:
         spec = json.loads(inbox_path.read_text(encoding="utf-8"))
@@ -203,9 +220,6 @@ def _start_job(inbox_path: Path, active_cwds: set[str]) -> ActiveJob | None:
         return None
 
     cwd = _norm_cwd(str(spec["cwd"]))
-    if cwd in active_cwds:
-        return None
-
     if not os.path.isdir(cwd):
         _atomic_write_json(
             OUTBOX_DIR / f"{task_id}.json",
@@ -222,6 +236,10 @@ def _start_job(inbox_path: Path, active_cwds: set[str]) -> ActiveJob | None:
             os.replace(inbox_path, ARCHIVE_DIR / inbox_path.name)
         except OSError:
             pass
+        return None
+
+    lock_key = _lock_key(cwd)
+    if lock_key in active_locks:
         return None
 
     running_path = RUNNING_DIR / inbox_path.name
@@ -293,10 +311,11 @@ def _start_job(inbox_path: Path, active_cwds: set[str]) -> ActiveJob | None:
         stdout_f.close()
         stderr_f.close()
 
-    _log(f"Started {task_id} (pid={proc.pid}, cwd={cwd}, model={spec.get('model') or 'default'})")
+    _log(f"Started {task_id} (pid={proc.pid}, cwd={cwd}, lock={lock_key}, model={spec.get('model') or 'default'})")
     return ActiveJob(
         task_id=task_id,
         cwd=cwd,
+        lock_key=lock_key,
         running_path=running_path,
         spec=spec,
         proc=proc,
@@ -405,16 +424,16 @@ def main() -> int:
         active = still_active
 
         if len(active) < MAX_CONCURRENT:
-            active_cwds = {j.cwd for j in active}
+            active_locks = {j.lock_key for j in active}
             for inbox_file in sorted(INBOX_DIR.glob("*.json")):
                 if len(active) >= MAX_CONCURRENT:
                     break
                 if inbox_file.name.startswith("."):
                     continue
-                started = _start_job(inbox_file, active_cwds)
+                started = _start_job(inbox_file, active_locks)
                 if started is not None:
                     active.append(started)
-                    active_cwds.add(started.cwd)
+                    active_locks.add(started.lock_key)
 
         time.sleep(POLL_INTERVAL_SEC)
 
