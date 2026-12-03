@@ -1,3 +1,5 @@
+**English** | [简体中文](README.zh-CN.md)
+
 # gemini-agy-bridge
 
 Zero-popup macOS task router & native `launchd` bridge between **Gemini App Task** (with Computer Use) and **Google Antigravity CLI (`agy`)**, designed to maximize **Google AI Pro** weekly quota efficiency across separate quota pools.
